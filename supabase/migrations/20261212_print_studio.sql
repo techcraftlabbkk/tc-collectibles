@@ -85,7 +85,9 @@ alter table public.print_orders
   add column if not exists address jsonb,            -- {line1, line2, district, province, postcode}
   add column if not exists note text,
   add column if not exists idempotency_key text,
-  add column if not exists file_path text;           -- path inside the private 3d-models bucket
+  add column if not exists file_path text,           -- path inside the private 3d-models bucket
+  add column if not exists est_grams numeric,        -- also in 20260614, which may not have been run
+  add column if not exists est_hours numeric;
 
 alter table public.print_orders alter column scale_cm drop not null;
 

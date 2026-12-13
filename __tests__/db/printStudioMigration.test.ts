@@ -264,3 +264,22 @@ describe('control: the harness really reproduces the hole', () => {
     await db.close();
   }, 60_000);
 });
+
+describe('a database where 20260614_catalogue_models was never run (the live one)', () => {
+  it('migrates twice, then orders and refunds', async () => {
+    const db = new PGlite();
+    try {
+    for (const f of BASE.filter((x) => !x.includes('20260614'))) await db.exec(read(f));
+    await db.exec(`insert into auth.users (id, email) values ('${U1}','a@example.com')`);
+    await db.exec(read(NEW));
+    await db.exec(read(NEW));
+    await db.query(`select public.credit_topup($1, 'cs_live', 100, null)`, [U1]);
+    const made = (await db.query<{ r: any }>('select public.create_print_order($1::uuid, $2::jsonb) as r', [U1, JSON.stringify(orderPayload())])).rows[0].r;
+    expect(made.ok).toBe(true);
+    expect(Number(made.order.est_grams)).toBe(12);
+    expect(await balance(db)).toBe(60);
+    await db.query('select public.cancel_print_order($1::uuid, null)', [made.order.id]);
+    expect(await balance(db)).toBe(100);
+    } finally { await db.close(); }
+  }, 60_000);
+});
