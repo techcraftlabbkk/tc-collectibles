@@ -156,7 +156,7 @@ SUPABASE_SERVICE_ROLE_KEY=eyJhbGc...
 
 # Email (Gmail SMTP)
 SMTP_FROM=techcraftlab.bkk@gmail.com
-SMTP_PASS=tbok gomg zlyl gyux  # Gmail app-specific password
+SMTP_PASS=your-gmail-app-password
 
 # PromptPay
 NEXT_PUBLIC_PROMPTPAY_ACCOUNT_NAME=Theeranan NAKSORN
