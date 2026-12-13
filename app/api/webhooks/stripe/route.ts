@@ -1,17 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { stripe } from '@/lib/stripeServer';
-import { createClient } from '@supabase/supabase-js';
 import Stripe from 'stripe';
-
-const supabaseAdmin = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-);
+import { stripe } from '@/lib/stripeServer';
+import { adminClient } from '@/lib/apiAuth';
+import { findPack } from '@/lib/creditPacks';
+import { UUID_RE } from '@/lib/validate';
 
 export async function POST(req: NextRequest) {
   const body = await req.text();
   const sig = req.headers.get('stripe-signature');
-
   if (!sig || !process.env.STRIPE_WEBHOOK_SECRET) {
     return NextResponse.json({ error: 'Missing signature or webhook secret' }, { status: 400 });
   }
@@ -21,59 +17,45 @@ export async function POST(req: NextRequest) {
     event = stripe.webhooks.constructEvent(body, sig, process.env.STRIPE_WEBHOOK_SECRET);
   } catch (err: any) {
     console.error('Stripe webhook signature error:', err.message);
-    return NextResponse.json({ error: `Webhook Error: ${err.message}` }, { status: 400 });
+    return NextResponse.json({ error: 'Invalid signature' }, { status: 400 });
   }
 
-  if (event.type === 'checkout.session.completed') {
-    const session = event.data.object as Stripe.Checkout.Session;
-    const { type, userId, tokens, orderId } = session.metadata ?? {};
+  if (event.type !== 'checkout.session.completed' && event.type !== 'checkout.session.async_payment_succeeded') {
+    return NextResponse.json({ received: true });
+  }
+  const session = event.data.object as Stripe.Checkout.Session;
+  if (session.payment_status !== 'paid') return NextResponse.json({ received: true, ignored: 'not paid' });
 
-    // ── PSA Card Order payment ──────────────────────────────────────────────
-    if (type === 'card_order' && orderId) {
-      const { error: updateErr } = await supabaseAdmin
-        .from('orders')
-        .update({ status: 'payment_received', updated_at: new Date().toISOString() })
-        .eq('id', orderId);
+  const db = adminClient();
+  const { type, userId, orderId, packId } = session.metadata ?? {};
 
-      if (updateErr) {
-        console.error('Failed to update order status:', updateErr);
-        return NextResponse.json({ error: 'Order update failed' }, { status: 500 });
-      }
-
-      console.log(`✅ Card payment confirmed for order ${orderId}`);
-      return NextResponse.json({ received: true });
+  // PSA card order payment
+  if (type === 'card_order' && orderId) {
+    const { error } = await db.from('orders')
+      .update({ status: 'payment_received', updated_at: new Date().toISOString() }).eq('id', orderId);
+    if (error) {
+      console.error('Failed to update order status:', error);
+      return NextResponse.json({ error: 'Order update failed' }, { status: 500 });
     }
-
-    // ── 3D Studio wallet top-up ─────────────────────────────────────────────
-    if (userId && tokens) {
-      const tokenAmount = parseInt(tokens, 10);
-
-      const { error: walletErr } = await supabaseAdmin
-        .from('user_tokens')
-        .upsert({ user_id: userId, balance: tokenAmount }, { onConflict: 'user_id' });
-
-      if (walletErr) {
-        const { error: rpcErr } = await supabaseAdmin.rpc('increment_user_tokens', {
-          p_user_id: userId,
-          p_amount: tokenAmount,
-        });
-        if (rpcErr) {
-          console.error('Failed to credit tokens:', rpcErr);
-          return NextResponse.json({ error: 'Token credit failed' }, { status: 500 });
-        }
-      }
-
-      await supabaseAdmin.from('token_ledger').insert({
-        user_id: userId,
-        amount: tokenAmount,
-        type: 'topup',
-        description: `Purchased ${tokenAmount} tokens via Stripe`,
-        stripe_session_id: session.id,
-      });
-
-      console.log(`✅ Credited ${tokenAmount} tokens to user ${userId}`);
-    }
+    return NextResponse.json({ received: true });
   }
 
+  // 3D Studio wallet top-up. Credits come from OUR pack table, never from a number in the metadata.
+  if (userId && packId) {
+    const pack = findPack(packId);
+    if (!pack || !UUID_RE.test(userId) || session.currency !== 'thb' || session.amount_total !== pack.priceTHB * 100) {
+      console.error('Top-up rejected: pack, user or amount does not match', session.id);
+      return NextResponse.json({ received: true, ignored: 'mismatch' });
+    }
+    const { data, error } = await db.rpc('credit_topup', {
+      p_user: userId, p_session: session.id, p_tokens: pack.tokens,
+      p_description: `Bought the ${pack.label} pack (${pack.tokens} credits)`,
+    });
+    if (error) {
+      console.error('Failed to credit top-up:', error);
+      return NextResponse.json({ error: 'Credit failed' }, { status: 500 }); // Stripe will retry; the database makes that safe
+    }
+    return NextResponse.json({ received: true, credited: data?.credited ?? false });
+  }
   return NextResponse.json({ received: true });
 }

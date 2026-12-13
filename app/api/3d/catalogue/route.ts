@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import seed from '@/data/catalogue_seed.json';
 
+export const dynamic = 'force-dynamic';
+
 // GET /api/3d/catalogue?q=dragon&category=Articulated&limit=100
 //
 // Reads from the `catalogue_models` table. If the table is empty or unavailable

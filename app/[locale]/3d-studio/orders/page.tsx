@@ -1,164 +1,178 @@
 'use client';
-
-import { useState, useEffect } from 'react';
-import { useRouter, useParams } from 'next/navigation';
 import Link from 'next/link';
-import { supabase } from '@/lib/supabase';
+import { useCallback, useEffect, useState } from 'react';
+import { apiFetch, ApiFailure } from '@/lib/apiFetch';
+import { ORDER_FLOW } from '@/lib/printConfig';
+import type { TextKey } from '@/lib/studioText';
+import DeliveryForm, { EMPTY_DELIVERY, toApiAddress, toApiContact, validateDelivery, type Delivery, type DeliveryErrors } from '@/components/studio/DeliveryForm';
+import { errorText, newKey, useBalance, useDraft, useSession, useT } from '@/components/studio/useStudio';
+import OrderPanel from '@/components/studio/OrderPanel';
 
-interface PrintOrder {
-  id: string;
-  status: string;
-  model_name: string;
-  model_source: string;
-  model_preview_url?: string;
-  material: string;
-  color: string;
-  scale_cm: number;
-  quantity: number;
-  token_cost: number;
-  tracking_number?: string;
-  admin_note?: string;
-  created_at: string;
-  updated_at: string;
+interface Order {
+  id: string; status: string; name: string; material: string; color: string; infillPercent: number; quantity: number;
+  quote: { printThb: number; shippingThb: number; totalThb: number; tokens: number; grams: number; hours: number } | null;
+  tokenCost: number; imageUrl: string | null; address: { line1: string; line2: string; district: string; province: string; postcode: string } | null;
+  note: string; adminNote: string; trackingNumber: string | null; createdAt: string; kind: string;
+}
+interface Proof { message: string; imageUrl: string | null; material: string; color: string; infillPercent: number; priceThb: number; shippingThb: number; totalThb: number; tokens: number; sentAt: string }
+interface Req { id: string; status: string; title: string; brief: string; sizeMm: number | null; budgetThb: number | null; proof: Proof | null; orderId: string | null; createdAt: string }
+
+const pillClass = (s: string) => (s === 'delivered' || s === 'accepted' ? 'ok' : s === 'cancelled' || s === 'refunded' || s === 'declined' ? 'bad' : s === 'proof_sent' ? 'warn' : '');
+
+function Steps({ status }: { status: string }) {
+  const { t } = useT();
+  const at = (ORDER_FLOW as readonly string[]).indexOf(status);
+  if (at < 0) return null;
+  return (
+    <ol className="steps" aria-label={t(`st_${status}` as TextKey)}>
+      {ORDER_FLOW.map((s, i) => <li key={s} className={i < at ? 'done' : i === at ? 'now' : ''} aria-current={i === at ? 'step' : undefined}>{t(`step_${s}` as TextKey)}</li>)}
+    </ol>
+  );
 }
 
-const STATUS_CONFIG: Record<string, { label: string; color: string; icon: string; step: number }> = {
-  pending:    { label: 'Pending',    color: 'bg-yellow-100 text-yellow-700 border-yellow-200', icon: '⏳', step: 1 },
-  accepted:   { label: 'Accepted',  color: 'bg-blue-100 text-blue-700 border-blue-200',       icon: '✅', step: 2 },
-  printing:   { label: 'Printing',  color: 'bg-emerald-100 text-emerald-700 border-emerald-200', icon: '🖨️', step: 3 },
-  packed:     { label: 'Packed',    color: 'bg-teal-100 text-teal-700 border-teal-200', icon: '📦', step: 4 },
-  shipped:    { label: 'Shipped',   color: 'bg-cyan-100 text-cyan-700 border-cyan-200',        icon: '🚚', step: 5 },
-  delivered:  { label: 'Delivered', color: 'bg-green-100 text-green-700 border-green-200',     icon: '🎉', step: 6 },
-  cancelled:  { label: 'Cancelled', color: 'bg-red-100 text-red-700 border-red-200',           icon: '❌', step: 0 },
-  refunded:   { label: 'Refunded',  color: 'bg-gray-100 text-gray-600 border-gray-200',        icon: '↩️', step: 0 },
-};
+function OrderCard({ o }: { o: Order }) {
+  const { t, lang } = useT();
+  const when = new Date(o.createdAt).toLocaleDateString(lang === 'th' ? 'th-TH' : 'en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  return (
+    <article>
+      <div className="row" style={{ justifyContent: 'space-between' }}>
+        <h3>{o.name}</h3>
+        <span className={`pill ${pillClass(o.status)}`}>{t(`st_${o.status}` as TextKey)}</span>
+      </div>
+      <p className="muted small">{t('orderOf', { id: o.id.slice(0, 8) })} · {t('placedOn')} {when}</p>
+      <Steps status={o.status} />
+      <p className="small">{o.material.toUpperCase()} · {t(`c_${o.color}` as TextKey)} · {o.infillPercent}% · ×{o.quantity}</p>
+      {o.trackingNumber && <p><strong>{t('tracking')}:</strong> <span className="mono">{o.trackingNumber}</span></p>}
+      {o.adminNote && <p className="notice"><strong>{t('noteFromShop')}:</strong> {o.adminNote}</p>}
+      <details>
+        <summary style={{ minHeight: 44, cursor: 'pointer' }}>{t('itemised')}</summary>
+        {o.quote ? (
+          <dl className="lines">
+            <div><dt>{t('printLine')}</dt><dd>฿{o.quote.printThb.toLocaleString('en')}</dd></div>
+            <div><dt>{t('shippingLine')}</dt><dd>฿{o.quote.shippingThb.toLocaleString('en')}</dd></div>
+            <div className="total"><dt>{t('totalLine')}</dt><dd>฿{o.quote.totalThb.toLocaleString('en')}</dd></div>
+            <div><dt>{t('credits')}</dt><dd>{o.tokenCost}</dd></div>
+          </dl>
+        ) : (<dl className="lines"><div><dt>{t('credits')}</dt><dd>{o.tokenCost}</dd></div></dl>)}
+        {o.address && <p className="small muted" style={{ marginTop: '.5rem' }}>{t('deliveredTo')}: {[o.address.line1, o.address.line2, o.address.district, o.address.province, o.address.postcode].filter(Boolean).join(', ')}</p>}
+      </details>
+    </article>
+  );
+}
 
-const STEPS = ['pending', 'accepted', 'printing', 'packed', 'shipped', 'delivered'];
+function RequestCard({ r, onChanged, balance, refresh }: { r: Req; onChanged: () => void; balance: number | null; refresh: () => Promise<number | null> }) {
+  const { t, lang } = useT();
+  const [mode, setMode] = useState<'idle' | 'pay' | 'decline'>('idle');
+  const draft = useDraft<{ delivery: Delivery; key: string }>(`ps.draft.proof.${r.id}`, { delivery: EMPTY_DELIVERY, key: '' });
+  const [errs, setErrs] = useState<DeliveryErrors>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { if (draft.loaded && !draft.value.key) draft.setValue((v) => ({ ...v, key: newKey() })); }, [draft.loaded]); // eslint-disable-line
+  const p = r.proof;
 
-export default function PrintOrdersPage() {
-  const router = useRouter();
-  const params = useParams();
-  const locale = params?.locale ?? 'en';
-
-  const [orders, setOrders] = useState<PrintOrder[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      if (!session) { router.push(`/${locale}/auth/login`); return; }
-      fetchOrders();
-    });
-  }, []);
-
-  const fetchOrders = async () => {
-    setLoading(true);
-    const res = await fetch('/api/3d/orders');
-    if (res.ok) { const d = await res.json(); setOrders(d.orders ?? []); }
-    setLoading(false);
-  };
+  async function pay() {
+    const e = validateDelivery(draft.value.delivery, t); setErrs(e);
+    if (Object.keys(e).length) { setError(t('fixErrors')); return; }
+    setBusy(true); setError(null);
+    try {
+      await apiFetch('/api/3d/orders', { method: 'POST', json: { kind: 'request', refId: r.id, material: p!.material, color: p!.color, infillPercent: p!.infillPercent, quantity: 1,
+        contact: toApiContact(draft.value.delivery), address: toApiAddress(draft.value.delivery), note: '', idempotencyKey: draft.value.key } });
+      draft.clear(); setMode('idle'); onChanged();
+    } catch (err) {
+      if (err instanceof ApiFailure && err.code === 'INSUFFICIENT_TOKENS') await refresh();
+      else if (err instanceof ApiFailure && err.code === 'BAD_STATE') { setError(err.message); onChanged(); }
+      else setError(errorText(err, t));
+    } finally { setBusy(false); }
+  }
+  async function decline() {
+    setBusy(true); setError(null);
+    try { await apiFetch(`/api/3d/requests/${r.id}/decline`, { method: 'POST' }); onChanged(); }
+    catch (err) { setError(errorText(err, t)); } finally { setBusy(false); }
+  }
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <div className="max-w-4xl mx-auto px-4 py-8">
-        <div className="mb-8">
-          <Link href={`/${locale}/3d-studio`} className="text-emerald-600 hover:underline text-sm font-medium flex items-center gap-1 mb-4">
-            ← Back to 3D Studio
-          </Link>
-          <div className="flex items-center justify-between">
-            <h1 className="text-3xl font-black text-gray-900">📦 My Print Orders</h1>
-            <button onClick={fetchOrders} className="text-sm text-gray-500 hover:text-emerald-600 flex items-center gap-1">
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-              Refresh
-            </button>
-          </div>
-        </div>
-
-        {loading && (
-          <div className="text-center py-16 text-gray-400">
-            <div className="animate-spin text-4xl mb-2">⏳</div>
-            <div>Loading orders...</div>
-          </div>
-        )}
-
-        {!loading && orders.length === 0 && (
-          <div className="text-center py-16">
-            <div className="text-5xl mb-4">🖨️</div>
-            <h2 className="text-xl font-bold text-gray-700 mb-2">No print orders yet</h2>
-            <p className="text-gray-500 mb-6">Head to the studio to create your first 3D print!</p>
-            <Link href={`/${locale}/3d-studio`} className="bg-emerald-600 text-white px-6 py-3 rounded-xl font-bold hover:bg-emerald-700 transition-colors">
-              Open 3D Studio
-            </Link>
-          </div>
-        )}
-
-        <div className="space-y-4">
-          {orders.map(order => {
-            const cfg = STATUS_CONFIG[order.status] ?? STATUS_CONFIG.pending;
-            const currentStep = cfg.step;
-            return (
-              <div key={order.id} className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
-                <div className="p-5">
-                  <div className="flex items-start justify-between gap-4 mb-4">
-                    <div className="flex items-center gap-3 min-w-0">
-                      {order.model_preview_url ? (
-                        <img src={order.model_preview_url} alt="" className="w-14 h-14 rounded-xl object-cover bg-gray-100 flex-shrink-0" />
-                      ) : (
-                        <div className="w-14 h-14 rounded-xl bg-emerald-50 flex items-center justify-center text-2xl flex-shrink-0">🖨️</div>
-                      )}
-                      <div className="min-w-0">
-                        <div className="font-bold text-gray-900 truncate">{order.model_name}</div>
-                        <div className="text-xs text-gray-500 mt-0.5">
-                          {order.material.toUpperCase()} · {order.color} · {order.scale_cm}cm · ×{order.quantity}
-                        </div>
-                        <div className="text-xs text-gray-400 mt-0.5">
-                          #{order.id.slice(0, 8)} · {new Date(order.created_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex flex-col items-end gap-2 flex-shrink-0">
-                      <span className={`text-xs font-bold px-3 py-1.5 rounded-full border ${cfg.color}`}>
-                        {cfg.icon} {cfg.label}
-                      </span>
-                      <span className="text-xs text-gray-400 font-medium">⚡ {order.token_cost} credits</span>
-                    </div>
-                  </div>
-
-                  {/* Progress steps */}
-                  {order.status !== 'cancelled' && order.status !== 'refunded' && (
-                    <div className="flex items-center gap-1 mb-4">
-                      {STEPS.map((s, i) => (
-                        <div key={s} className="flex items-center flex-1">
-                          <div className={`flex-1 h-1.5 rounded-full transition-colors ${
-                            i < currentStep ? 'bg-emerald-500' : 'bg-gray-100'
-                          }`} />
-                          {i === STEPS.length - 1 && (
-                            <div className={`w-3 h-3 rounded-full ml-1 ${i < currentStep ? 'bg-emerald-500' : 'bg-gray-200'}`} />
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Tracking */}
-                  {order.tracking_number && (
-                    <div className="bg-cyan-50 border border-cyan-200 rounded-xl p-3 flex items-center gap-2 text-sm">
-                      <span>🚚</span>
-                      <span className="text-cyan-700 font-medium">Tracking: <span className="font-bold">{order.tracking_number}</span></span>
-                    </div>
-                  )}
-
-                  {/* Admin note */}
-                  {order.admin_note && (
-                    <div className="bg-gray-50 border border-gray-200 rounded-xl p-3 mt-2 text-sm text-gray-600">
-                      💬 {order.admin_note}
-                    </div>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
+    <article>
+      <div className="row" style={{ justifyContent: 'space-between' }}>
+        <h3>{r.title}</h3>
+        <span className={`pill ${pillClass(r.status)}`}>{t(`rq_${r.status}` as TextKey)}</span>
       </div>
-    </div>
+      <p className="muted small">{new Date(r.createdAt).toLocaleDateString(lang === 'th' ? 'th-TH' : 'en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</p>
+      <details><summary style={{ minHeight: 44, cursor: 'pointer' }}>{t('brief')}</summary>
+        <p style={{ whiteSpace: 'pre-wrap' }}>{r.brief}</p>
+        {(r.sizeMm || r.budgetThb) && <p className="small muted">{r.sizeMm ? `${t('sizeLabel')}: ${r.sizeMm} ${t('mm')}` : ''} {r.budgetThb ? `· ${t('budgetLabel')}: ${r.budgetThb} ${t('baht')}` : ''}</p>}
+      </details>
+
+      {r.status === 'proof_sent' && p && (
+        <div className="section">
+          <h4 style={{ fontSize: '1.05rem', margin: '0 0 .5rem' }}>{t('proof')}</h4>
+          <div className="split">
+            {p.imageUrl && <img className="photo" src={p.imageUrl} alt={r.title} />}
+            <div className="stack">
+              {p.message && <div><p className="small muted">{t('proofFrom')}</p><p style={{ whiteSpace: 'pre-wrap' }}>{p.message}</p></div>}
+              <p className="small">{p.material.toUpperCase()} · {t(`c_${p.color}` as TextKey)} · {p.infillPercent}%</p>
+              {mode === 'idle' && (
+                <>
+                  <dl className="lines">
+                    <div><dt>{t('printLine')}</dt><dd>฿{p.priceThb.toLocaleString('en')}</dd></div>
+                    <div><dt>{t('shippingLine')}</dt><dd>฿{p.shippingThb.toLocaleString('en')}</dd></div>
+                    <div className="total"><dt>{t('totalLine')}</dt><dd>฿{p.totalThb.toLocaleString('en')} · {p.tokens} {t('credits')}</dd></div>
+                  </dl>
+                  <div className="row"><button className="btn accent" onClick={() => setMode('pay')}>{t('accept')}</button><button className="btn secondary" onClick={() => setMode('decline')}>{t('decline')}</button></div>
+                </>
+              )}
+              {mode === 'decline' && (
+                <div className="stack"><p>{t('declineAsk')}</p>
+                  <div className="row"><button className="btn danger" disabled={busy} onClick={decline}>{t('yesDecline')}</button><button className="btn secondary" onClick={() => setMode('idle')}>{t('keep')}</button></div></div>
+              )}
+              {mode === 'pay' && (
+                <div className="stack">
+                  <h3>{t('whereSend')}</h3>
+                  <DeliveryForm value={draft.value.delivery} onChange={(v) => draft.setValue((x) => ({ ...x, delivery: v }))} errors={errs} idPrefix={`rq${r.id.slice(0, 4)}`} />
+                  <OrderPanel quote={{ printThb: p.priceThb, shippingThb: p.shippingThb, totalThb: p.totalThb, tokens: p.tokens }} balance={balance} paying={busy} error={error}
+                    onPay={pay} returnTo={`/${lang}/3d-studio/orders`} beforeTopUp={() => draft.flush(draft.value)} payLabel={t('confirmPay', { n: p.tokens })} />
+                  <button className="linkbtn" onClick={() => setMode('idle')}>{t('keep')}</button>
+                </div>
+              )}
+              {mode === 'idle' && error && <p className="err" role="alert">{error}</p>}
+            </div>
+          </div>
+        </div>
+      )}
+    </article>
+  );
+}
+
+export default function MyPrintsPage() {
+  const { t, lang } = useT();
+  const { ready, signedIn } = useSession();
+  const { balance, refresh } = useBalance(signedIn);
+  const [orders, setOrders] = useState<Order[] | null>(null);
+  const [reqs, setReqs] = useState<Req[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    setErr(null);
+    try {
+      const [o, r] = await Promise.all([apiFetch<{ orders: Order[] }>('/api/3d/orders'), apiFetch<{ requests: Req[] }>('/api/3d/requests')]);
+      setOrders(o.orders); setReqs(r.requests);
+    } catch (e) { setErr(errorText(e, t)); }
+  }, []); // eslint-disable-line
+  useEffect(() => { if (signedIn) load(); }, [signedIn, load]);
+
+  return (
+    <main className="wrap" style={{ maxWidth: 860 }}>
+      <h1>{t('mineTitle')}</h1>
+      {ready && !signedIn && <p className="notice" role="status">{t('signInToContinue')} <Link href={`/${lang}/auth/login`}>{t('signIn')}</Link></p>}
+      {err && <div role="alert"><p className="err">{err}</p><button className="btn secondary" onClick={load}>{t('tryAgain')}</button></div>}
+      {signedIn && !err && (orders === null || reqs === null) && <p className="muted" role="status">{t('loading')}…</p>}
+      {orders && reqs && orders.length === 0 && reqs.length === 0 && <p className="muted">{t('mineEmpty')}</p>}
+      {reqs && reqs.length > 0 && (
+        <section className="section" aria-labelledby="rq"><h2 id="rq">{t('requestsH')}</h2>
+          <div className="list">{reqs.map((r) => <RequestCard key={r.id} r={r} onChanged={() => { load(); refresh(); }} balance={balance} refresh={refresh} />)}</div></section>
+      )}
+      {orders && orders.length > 0 && (
+        <section className="section" aria-labelledby="od"><h2 id="od">{t('ordersH')}</h2>
+          <div className="list">{orders.map((o) => <OrderCard key={o.id} o={o} />)}</div></section>
+      )}
+    </main>
   );
 }

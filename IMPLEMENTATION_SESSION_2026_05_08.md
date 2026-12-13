@@ -40,7 +40,7 @@
 - SMTP_USER had typo: `your-techcraftlab.bkk@gmail.com` → `techcraftlab.bkk@gmail.com`
 - Verified SMTP credentials are present:
   - SMTP_USER: techcraftlab.bkk@gmail.com ✅
-  - SMTP_PASS: tbok gomg zlyl gyux (Gmail app password) ✅
+  - SMTP_PASS: your-gmail-app-password (Gmail app password) ✅
   - SMTP_FROM: techcraftlab.bkk@gmail.com ✅
 
 ### 3. Verified Payment Verification Email Already Wired
@@ -113,7 +113,7 @@
 ### Required Environment Variables
 ```bash
 SMTP_USER=techcraftlab.bkk@gmail.com          ✅ SET
-SMTP_PASS=tbok gomg zlyl gyux                 ✅ SET (Gmail app password)
+SMTP_PASS=your-gmail-app-password                 ✅ SET (Gmail app password)
 SMTP_FROM=techcraftlab.bkk@gmail.com          ✅ SET
 ```
 

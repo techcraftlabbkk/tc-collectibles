@@ -1,33 +1,27 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createRouteHandlerClient } from '@supabase/auth-helpers-nextjs';
-import { cookies } from 'next/headers';
+import { adminClient, errorResponse, readJson, requireUser, ApiError } from '@/lib/apiAuth';
 import { textTo3D } from '@/lib/meshyClient';
+import { reserveMeshyJob } from '@/lib/meshyLimit';
+import { str } from '@/lib/validate';
 
 export async function POST(req: NextRequest) {
+  let jobId: string | null = null;
+  const db = () => adminClient();
   try {
-    const supabase = createRouteHandlerClient({ cookies });
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-
-    const { prompt, artStyle = 'realistic' } = await req.json();
-    if (!prompt?.trim()) return NextResponse.json({ error: 'Prompt is required' }, { status: 400 });
-
-    const { taskId } = await textTo3D(prompt, artStyle);
-
-    // Record job in DB
-    const { data: job, error } = await supabase.from('meshy_jobs').insert({
-      user_id: session.user.id,
-      meshy_task_id: taskId,
-      job_type: 'text_to_3d',
-      prompt,
-      status: 'pending',
-    }).select().single();
-
-    if (error) throw error;
-
-    return NextResponse.json({ jobId: job.id, taskId });
-  } catch (err: any) {
-    console.error('Meshy generate error:', err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    const user = await requireUser(req);
+    const body = await readJson(req);
+    const prompt = str(body.prompt, 'prompt', { min: 3, max: 500 });
+    const artStyle = ['realistic', 'cartoon', 'sculpture', 'pbr'].includes(body.artStyle) ? body.artStyle : 'realistic';
+    jobId = await reserveMeshyJob(db(), user.id, 'text_to_3d', prompt);
+    let taskId: string;
+    try { ({ taskId } = await textTo3D(prompt, artStyle)); }
+    catch (e) {
+      await db().from('meshy_jobs').delete().eq('id', jobId);
+      throw new ApiError(502, 'MESHY_FAILED', 'The AI service did not answer. Please try again in a moment.');
+    }
+    await db().from('meshy_jobs').update({ meshy_task_id: taskId }).eq('id', jobId);
+    return NextResponse.json({ jobId, taskId });
+  } catch (err) {
+    return errorResponse(err);
   }
 }

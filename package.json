@@ -8,12 +8,13 @@
     "start": "next start",
     "lint": "next lint",
     "type-check": "tsc --noEmit",
-    "test": "jest",
+    "test": "NODE_OPTIONS=--experimental-vm-modules jest --config jest.config.js",
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
-    "test:all": "npm run test && npm run test:e2e"
+    "test:all": "npm run test && npm run test:e2e",
+    "mock-api": "node scripts/dev-mock-api/server.mjs"
   },
   "dependencies": {
     "@stripe/stripe-js": "^9.7.0",
@@ -28,9 +29,11 @@
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "stripe": "^22.2.0",
+    "three": "0.170.0",
     "zustand": "^4.4.0"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.5.17",
     "@playwright/test": "^1.40.0",
     "@testing-library/jest-dom": "^6.1.0",
     "@testing-library/react": "^14.0.0",
@@ -40,6 +43,7 @@
     "@types/nodemailer": "^6.4.0",
     "@types/react": "^18.2.0",
     "@types/react-dom": "^18.2.0",
+    "@types/three": "0.170.0",
     "autoprefixer": "^10.4.0",
     "eslint": "^8.48.0",
     "eslint-config-next": "^14.0.0",
